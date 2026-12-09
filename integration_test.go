@@ -1,0 +1,231 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
+	"github.com/google/uuid"
+)
+
+// TestVideoIntegration spins up the API server against a throwaway SQLite
+// database and walks through the full video lifecycle:
+//
+//  1. register a user            (POST /api/users)
+//  2. log in via the admin API   (POST /api/login)
+//  3. create a video             (POST /api/videos)
+//  4. log in again and look the video up via the admin API (POST /api/login,
+//     GET /api/videos)
+func TestVideoIntegration(t *testing.T) {
+	// Spin up the server with a fresh SQLite database in a temp dir.
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.NewClient(dbPath)
+	if err != nil {
+		t.Fatalf("couldn't create test database: %v", err)
+	}
+
+	cfg := apiConfig{
+		db:           db,
+		jwtSecret:    "integration-test-jwt-secret",
+		platform:     "dev",
+		filepathRoot: t.TempDir(),
+		assetsRoot:   t.TempDir(),
+	}
+
+	srv := httptest.NewServer(newRouter(&cfg))
+	t.Cleanup(srv.Close)
+
+	// 1. Create the user we will log in as.
+	email := fmt.Sprintf("boots-%s@example.com", uuid.NewString())
+	password := "correct-horse-battery-staple"
+	user := createUser(t, srv, email, password)
+
+	// 2. Log in via the admin API to obtain an access token.
+	token := loginUser(t, srv, email, password)
+
+	// 3. Create a video through the API.
+	const (
+		title       = "Boots, an Emote Story"
+		description = "A short film about the many faces of Boots"
+	)
+	created := createVideo(t, srv, token, title, description)
+
+	if created.ID == uuid.Nil {
+		t.Error("POST /api/videos: response did not include a video ID")
+	}
+	if created.Title != title {
+		t.Errorf("POST /api/videos: expected title %q, got %q", title, created.Title)
+	}
+	if created.Description != description {
+		t.Errorf("POST /api/videos: expected description %q, got %q", description, created.Description)
+	}
+	if created.UserID != user.ID {
+		t.Errorf("POST /api/videos: expected owner %s, got %s", user.ID, created.UserID)
+	}
+
+	// 4. Log in again via the admin API and look the video up in GET /api/videos.
+	token = loginUser(t, srv, email, password)
+	videos := listVideos(t, srv, token)
+
+	if len(videos) != 1 {
+		t.Errorf("GET /api/videos: expected exactly 1 video for user, got %d", len(videos))
+	}
+
+	var found *database.Video
+	for i := range videos {
+		if videos[i].ID == created.ID {
+			found = &videos[i]
+			break
+		}
+	}
+	if found == nil {
+		t.Fatalf("GET /api/videos: created video %s was not returned", created.ID)
+	}
+	if found.Title != title {
+		t.Errorf("GET /api/videos: expected title %q, got %q", title, found.Title)
+	}
+	if found.Description != description {
+		t.Errorf("GET /api/videos: expected description %q, got %q", description, found.Description)
+	}
+	if found.UserID != user.ID {
+		t.Errorf("GET /api/videos: expected owner %s, got %s", user.ID, found.UserID)
+	}
+}
+
+// loginResponse mirrors the JSON returned by POST /api/login.
+type loginResponse struct {
+	database.User
+	Token        string `json:"token"`
+	RefreshToken string `json:"refresh_token"`
+}
+
+func createUser(t *testing.T, srv *httptest.Server, email, password string) database.User {
+	t.Helper()
+
+	payload := mustJSON(t, map[string]string{
+		"email":    email,
+		"password": password,
+	})
+
+	resp := apiRequest(t, http.MethodPost, srv.URL+"/api/users", "", payload)
+	defer resp.Body.Close()
+
+	expectStatus(t, resp, http.StatusCreated, "POST /api/users")
+
+	var user database.User
+	decodeJSON(t, resp.Body, &user)
+	return user
+}
+
+func loginUser(t *testing.T, srv *httptest.Server, email, password string) string {
+	t.Helper()
+
+	payload := mustJSON(t, map[string]string{
+		"email":    email,
+		"password": password,
+	})
+
+	resp := apiRequest(t, http.MethodPost, srv.URL+"/api/login", "", payload)
+	defer resp.Body.Close()
+
+	expectStatus(t, resp, http.StatusOK, "POST /api/login")
+
+	var res loginResponse
+	decodeJSON(t, resp.Body, &res)
+	if res.Token == "" {
+		t.Fatal("POST /api/login: response did not include an access token")
+	}
+	return res.Token
+}
+
+func createVideo(t *testing.T, srv *httptest.Server, token, title, description string) database.Video {
+	t.Helper()
+
+	payload := mustJSON(t, map[string]string{
+		"title":       title,
+		"description": description,
+	})
+
+	resp := apiRequest(t, http.MethodPost, srv.URL+"/api/videos", token, payload)
+	defer resp.Body.Close()
+
+	expectStatus(t, resp, http.StatusCreated, "POST /api/videos")
+
+	var video database.Video
+	decodeJSON(t, resp.Body, &video)
+	return video
+}
+
+func listVideos(t *testing.T, srv *httptest.Server, token string) []database.Video {
+	t.Helper()
+
+	resp := apiRequest(t, http.MethodGet, srv.URL+"/api/videos", token, nil)
+	defer resp.Body.Close()
+
+	expectStatus(t, resp, http.StatusOK, "GET /api/videos")
+
+	var videos []database.Video
+	decodeJSON(t, resp.Body, &videos)
+	return videos
+}
+
+func apiRequest(t *testing.T, method, url, token string, body []byte) *http.Response {
+	t.Helper()
+
+	var bodyReader io.Reader
+	if body != nil {
+		bodyReader = bytes.NewReader(body)
+	}
+
+	req, err := http.NewRequest(method, url, bodyReader)
+	if err != nil {
+		t.Fatalf("%s %s: couldn't build request: %v", method, url, err)
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+token)
+	}
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("%s %s: request failed: %v", method, url, err)
+	}
+	return resp
+}
+
+func expectStatus(t *testing.T, resp *http.Response, want int, endpoint string) {
+	t.Helper()
+
+	if resp.StatusCode == want {
+		return
+	}
+
+	body, _ := io.ReadAll(resp.Body)
+	t.Fatalf("%s: expected status %d, got %d: %s", endpoint, want, resp.StatusCode, body)
+}
+
+func mustJSON(t *testing.T, v any) []byte {
+	t.Helper()
+
+	data, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("couldn't encode JSON payload: %v", err)
+	}
+	return data
+}
+
+func decodeJSON(t *testing.T, r io.Reader, dst any) {
+	t.Helper()
+
+	if err := json.NewDecoder(r).Decode(dst); err != nil {
+		t.Fatalf("couldn't decode JSON response: %v", err)
+	}
+}

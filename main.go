@@ -101,11 +101,23 @@ func main() {
 		log.Fatalf("Couldn't create assets directory: %v", err)
 	}
 
+	srv := &http.Server{
+		Addr:    ":" + port,
+		Handler: newRouter(&cfg),
+	}
+
+	log.Printf("Serving on: http://localhost:%s/app/\n", port)
+	log.Fatal(srv.ListenAndServe())
+}
+
+// newRouter builds the HTTP handler for the API. It is kept separate from
+// main() so integration tests can spin up the same server wiring.
+func newRouter(cfg *apiConfig) *http.ServeMux {
 	mux := http.NewServeMux()
-	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(filepathRoot)))
+	appHandler := http.StripPrefix("/app", http.FileServer(http.Dir(cfg.filepathRoot)))
 	mux.Handle("/app/", appHandler)
 
-	assetsHandler := http.StripPrefix("/assets", http.FileServer(http.Dir(assetsRoot)))
+	assetsHandler := http.StripPrefix("/assets", http.FileServer(http.Dir(cfg.assetsRoot)))
 	mux.Handle("/assets/", cacheMiddleware(assetsHandler))
 
 	mux.HandleFunc("POST /api/login", cfg.handlerLogin)
@@ -124,11 +136,5 @@ func main() {
 
 	mux.HandleFunc("POST /admin/reset", cfg.handlerReset)
 
-	srv := &http.Server{
-		Addr:    ":" + port,
-		Handler: mux,
-	}
-
-	log.Printf("Serving on: http://localhost:%s/app/\n", port)
-	log.Fatal(srv.ListenAndServe())
+	return mux
 }
