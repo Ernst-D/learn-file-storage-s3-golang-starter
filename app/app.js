@@ -36,17 +36,44 @@ async function createVideoDraft() {
     });
     const data = await res.json();
     if (!res.ok) {
-      throw new Error(`Failed to create video draft: ${data.error}`);
+      showStatus(`Failed to create draft: ${data.error}`, true);
+      return;
     }
 
     const videoID = data.id;
+    showStatus(`Draft "${title}" created!`);
+    document.getElementById('video-draft-form').reset();
     if (videoID) {
       await getVideos();
       await videoStateHandler(videoID);
     }
   } catch (error) {
-    alert(`Error: ${error.message}`);
+    showStatus(`Error: ${error.message}`, true);
   }
+}
+
+let statusTimeoutId = null;
+let statusHideTimeoutId = null;
+
+function showStatus(message, isError = false) {
+  const statusBar = document.getElementById('status-message');
+  statusBar.textContent = message;
+  statusBar.className = isError ? 'status-bar error' : 'status-bar';
+
+  // Restart the slide-in animation
+  statusBar.style.display = 'none';
+  void statusBar.offsetWidth;
+  statusBar.style.display = 'block';
+
+  // Auto-hide after 10 seconds, with a fade-out before removing
+  clearTimeout(statusTimeoutId);
+  clearTimeout(statusHideTimeoutId);
+  statusTimeoutId = setTimeout(() => {
+    statusBar.classList.add('hiding');
+    statusHideTimeoutId = setTimeout(() => {
+      statusBar.style.display = 'none';
+    }, 400);
+  }, 10000);
 }
 
 async function login() {
