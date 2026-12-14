@@ -222,7 +222,9 @@ func mustJSON(t *testing.T, v any) []byte {
 	return data
 }
 
-func decodeJSON(t *testing.T, r io.Reader, dst any) {
+// decodeJSON decodes the response body as JSON into dst. The element type T
+// is inferred from the pointer, e.g. decodeJSON(t, resp.Body, &user).
+func decodeJSON[T any](t *testing.T, r io.Reader, dst *T) {
 	t.Helper()
 
 	if err := json.NewDecoder(r).Decode(dst); err != nil {
