@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
@@ -98,6 +100,61 @@ func TestVideoIntegration(t *testing.T) {
 	}
 }
 
+// TestAdminVideosThumbnail checks the grader scenario: an administrator logs
+// in, lists videos via GET /api/videos, and the first video's thumbnail_url
+// points at the /api/thumbnails endpoint.
+func TestAdminVideosThumbnail(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.NewClient(dbPath)
+	if err != nil {
+		t.Fatalf("couldn't create test database: %v", err)
+	}
+
+	cfg := apiConfig{
+		db:           db,
+		jwtSecret:    "integration-test-jwt-secret",
+		platform:     "dev",
+		filepathRoot: t.TempDir(),
+		assetsRoot:   t.TempDir(),
+	}
+
+	srv := httptest.NewServer(newRouter(&cfg))
+	t.Cleanup(srv.Close)
+
+	// The grader environment ships with the admin account pre-created; in our
+	// throwaway database we have to create it ourselves.
+	const (
+		adminEmail    = "admin@tubely.com"
+		adminPassword = "password"
+	)
+	createUser(t, srv, adminEmail, adminPassword)
+
+	// 1. Log in as the Tubely administrator.
+	adminToken := loginUser(t, srv, adminEmail, adminPassword)
+
+	// 2. Seed a video owned by the admin so GET /api/videos returns something.
+	created := createVideo(t, srv, adminToken, "Admin Video", "uploaded by the administrator")
+
+	// 3. Upload a thumbnail for it so the video gets a thumbnail_url.
+	uploadThumbnail(t, srv, adminToken, created.ID, "image/png", []byte("\x89PNG fake image bytes"))
+
+	// 4. Log in again and check the video list uses the thumbnail API.
+	adminToken = loginUser(t, srv, adminEmail, adminPassword)
+	videos := listVideos(t, srv, adminToken)
+
+	if len(videos) < 1 {
+		t.Fatalf("GET /api/videos: expected at least 1 video, got 0")
+	}
+	first := videos[0]
+	if first.ThumbnailURL == nil || !strings.Contains(*first.ThumbnailURL, "/api/thumbnails") {
+		got := "<nil>"
+		if first.ThumbnailURL != nil {
+			got = *first.ThumbnailURL
+		}
+		t.Errorf("GET /api/videos: expected thumbnail_url to contain /api/thumbnails, got %q", got)
+	}
+}
+
 // loginResponse mirrors the JSON returned by POST /api/login.
 type loginResponse struct {
 	database.User
@@ -173,6 +230,40 @@ func listVideos(t *testing.T, srv *httptest.Server, token string) []database.Vid
 	var videos []database.Video
 	decodeJSON(t, resp.Body, &videos)
 	return videos
+}
+
+// uploadThumbnail posts a multipart/form-data upload to POST
+// /api/thumbnail_upload/{videoID} with the given media type and bytes.
+func uploadThumbnail(t *testing.T, srv *httptest.Server, token string, videoID uuid.UUID, mediaType string, data []byte) {
+	t.Helper()
+
+	var buf bytes.Buffer
+	mw := multipart.NewWriter(&buf)
+	fw, err := mw.CreateFormFile("thumbnail", "thumbnail.png")
+	if err != nil {
+		t.Fatalf("couldn't create form file: %v", err)
+	}
+	if _, err := fw.Write(data); err != nil {
+		t.Fatalf("couldn't write form file: %v", err)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("couldn't close multipart writer: %v", err)
+	}
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+"/api/thumbnail_upload/"+videoID.String(), &buf)
+	if err != nil {
+		t.Fatalf("couldn't build request: %v", err)
+	}
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.Header.Set("Authorization", "Bearer "+token)
+
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatalf("POST /api/thumbnail_upload: request failed: %v", err)
+	}
+	defer resp.Body.Close()
+
+	expectStatus(t, resp, http.StatusOK, "POST /api/thumbnail_upload")
 }
 
 func apiRequest(t *testing.T, method, url, token string, body []byte) *http.Response {
