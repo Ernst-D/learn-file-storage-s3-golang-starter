@@ -187,6 +187,64 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	}
 }
 
+// TestThumbnailUploadRejectsPDF verifies that a PDF cannot be uploaded as a
+// thumbnail and that the rejected upload has no persistent side effects.
+func TestThumbnailUploadRejectsPDF(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.NewClient(dbPath)
+	if err != nil {
+		t.Fatalf("couldn't create test database: %v", err)
+	}
+
+	assetsRoot := t.TempDir()
+	cfg := apiConfig{
+		db:           db,
+		jwtSecret:    "integration-test-jwt-secret",
+		platform:     "dev",
+		filepathRoot: t.TempDir(),
+		assetsRoot:   assetsRoot,
+	}
+
+	srv := httptest.NewServer(newRouter(&cfg))
+	t.Cleanup(srv.Close)
+
+	const (
+		adminEmail    = "admin@tubely.com"
+		adminPassword = "password"
+	)
+	createUser(t, srv, adminEmail, adminPassword)
+	adminToken := loginUser(t, srv, adminEmail, adminPassword)
+	created := createVideo(t, srv, adminToken, "Admin Video", "uploaded by the administrator")
+
+	resp := uploadThumbnailFile(
+		t,
+		srv,
+		adminToken,
+		created.ID,
+		"thumbnail.pdf",
+		"application/pdf",
+		[]byte("%PDF-1.4\n%%EOF\n"),
+	)
+	defer resp.Body.Close()
+	expectStatus(t, resp, http.StatusUnsupportedMediaType, "POST /api/thumbnail_upload")
+
+	entries, err := os.ReadDir(assetsRoot)
+	if err != nil {
+		t.Fatalf("couldn't read assets directory: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected rejected PDF upload to create no files, got %d", len(entries))
+	}
+
+	videos := listVideos(t, srv, adminToken)
+	if len(videos) != 1 {
+		t.Fatalf("GET /api/videos: expected exactly 1 video, got %d", len(videos))
+	}
+	if videos[0].ThumbnailURL != nil {
+		t.Errorf("expected rejected PDF upload to leave thumbnail_url nil, got %q", *videos[0].ThumbnailURL)
+	}
+}
+
 // loginResponse mirrors the JSON returned by POST /api/login.
 type loginResponse struct {
 	database.User
@@ -269,10 +327,20 @@ func listVideos(t *testing.T, srv *httptest.Server, token string) []database.Vid
 func uploadThumbnail(t *testing.T, srv *httptest.Server, token string, videoID uuid.UUID, mediaType string, data []byte) {
 	t.Helper()
 
+	resp := uploadThumbnailFile(t, srv, token, videoID, "thumbnail.png", mediaType, data)
+	defer resp.Body.Close()
+	expectStatus(t, resp, http.StatusOK, "POST /api/thumbnail_upload")
+}
+
+// uploadThumbnailFile posts a named file and returns the response without
+// asserting its status, allowing tests to check rejected uploads.
+func uploadThumbnailFile(t *testing.T, srv *httptest.Server, token string, videoID uuid.UUID, filename, mediaType string, data []byte) *http.Response {
+	t.Helper()
+
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	header := make(textproto.MIMEHeader)
-	header.Set("Content-Disposition", `form-data; name="thumbnail"; filename="thumbnail.png"`)
+	header.Set("Content-Disposition", fmt.Sprintf(`form-data; name="thumbnail"; filename=%q`, filename))
 	header.Set("Content-Type", mediaType)
 	fw, err := mw.CreatePart(header)
 	if err != nil {
@@ -296,9 +364,7 @@ func uploadThumbnail(t *testing.T, srv *httptest.Server, token string, videoID u
 	if err != nil {
 		t.Fatalf("POST /api/thumbnail_upload: request failed: %v", err)
 	}
-	defer resp.Body.Close()
-
-	expectStatus(t, resp, http.StatusOK, "POST /api/thumbnail_upload")
+	return resp
 }
 
 func apiRequest(t *testing.T, method, url, token string, body []byte) *http.Response {

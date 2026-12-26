@@ -61,6 +61,11 @@ func (cfg *apiConfig) handlerUploadThumbnail(writer http.ResponseWriter, req *ht
 		return
 	}
 
+	if !(parsedMediaType == "image/png" || parsedMediaType == "image/jpeg") {
+		respondWithError(writer, http.StatusUnsupportedMediaType, "Unsupported media type for upload", err)
+		return
+	}
+
 	extensions, err := mime.ExtensionsByType(parsedMediaType)
 	if err != nil || len(extensions) == 0 {
 		respondWithError(writer, http.StatusBadRequest, "Unsupported Content-Type header", err)
