@@ -8,6 +8,7 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"net/textproto"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -102,7 +103,7 @@ func TestVideoIntegration(t *testing.T) {
 
 // TestAdminVideosThumbnail checks the grader scenario: an administrator logs
 // in, lists videos via GET /api/videos, and the first video's thumbnail_url
-// points at the /api/thumbnails endpoint.
+// contains image data.
 func TestAdminVideosThumbnail(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	db, err := database.NewClient(dbPath)
@@ -138,7 +139,7 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	// 3. Upload a thumbnail for it so the video gets a thumbnail_url.
 	uploadThumbnail(t, srv, adminToken, created.ID, "image/png", []byte("\x89PNG fake image bytes"))
 
-	// 4. Log in again and check the video list uses the thumbnail API.
+	// 4. Log in again and check the video list contains image data.
 	adminToken = loginUser(t, srv, adminEmail, adminPassword)
 	videos := listVideos(t, srv, adminToken)
 
@@ -146,12 +147,12 @@ func TestAdminVideosThumbnail(t *testing.T) {
 		t.Fatalf("GET /api/videos: expected at least 1 video, got 0")
 	}
 	first := videos[0]
-	if first.ThumbnailURL == nil || !strings.Contains(*first.ThumbnailURL, "/api/thumbnails") {
+	if first.ThumbnailURL == nil || !strings.Contains(*first.ThumbnailURL, "data:image/") {
 		got := "<nil>"
 		if first.ThumbnailURL != nil {
 			got = *first.ThumbnailURL
 		}
-		t.Errorf("GET /api/videos: expected thumbnail_url to contain /api/thumbnails, got %q", got)
+		t.Errorf("GET /api/videos: expected thumbnail_url to contain data:image/, got %q", got)
 	}
 }
 
@@ -239,7 +240,10 @@ func uploadThumbnail(t *testing.T, srv *httptest.Server, token string, videoID u
 
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("thumbnail", "thumbnail.png")
+	header := make(textproto.MIMEHeader)
+	header.Set("Content-Disposition", `form-data; name="thumbnail"; filename="thumbnail.png"`)
+	header.Set("Content-Type", mediaType)
+	fw, err := mw.CreatePart(header)
 	if err != nil {
 		t.Fatalf("couldn't create form file: %v", err)
 	}
