@@ -9,8 +9,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
+	"net/url"
+	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
@@ -103,7 +104,7 @@ func TestVideoIntegration(t *testing.T) {
 
 // TestAdminVideosThumbnail checks the grader scenario: an administrator logs
 // in, lists videos via GET /api/videos, and the first video's thumbnail_url
-// contains image data.
+// points at the saved file in the assets directory.
 func TestAdminVideosThumbnail(t *testing.T) {
 	dbPath := filepath.Join(t.TempDir(), "test.db")
 	db, err := database.NewClient(dbPath)
@@ -122,6 +123,12 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	srv := httptest.NewServer(newRouter(&cfg))
 	t.Cleanup(srv.Close)
 
+	serverURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("couldn't parse test server URL: %v", err)
+	}
+	cfg.port = serverURL.Port()
+
 	// The grader environment ships with the admin account pre-created; in our
 	// throwaway database we have to create it ourselves.
 	const (
@@ -137,9 +144,10 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	created := createVideo(t, srv, adminToken, "Admin Video", "uploaded by the administrator")
 
 	// 3. Upload a thumbnail for it so the video gets a thumbnail_url.
-	uploadThumbnail(t, srv, adminToken, created.ID, "image/png", []byte("\x89PNG fake image bytes"))
+	thumbnailData := []byte("\x89PNG fake image bytes")
+	uploadThumbnail(t, srv, adminToken, created.ID, "image/png", thumbnailData)
 
-	// 4. Log in again and check the video list contains image data.
+	// 4. Log in again and check the video list points at the saved asset.
 	adminToken = loginUser(t, srv, adminEmail, adminPassword)
 	videos := listVideos(t, srv, adminToken)
 
@@ -147,12 +155,35 @@ func TestAdminVideosThumbnail(t *testing.T) {
 		t.Fatalf("GET /api/videos: expected at least 1 video, got 0")
 	}
 	first := videos[0]
-	if first.ThumbnailURL == nil || !strings.Contains(*first.ThumbnailURL, "data:image/") {
-		got := "<nil>"
-		if first.ThumbnailURL != nil {
-			got = *first.ThumbnailURL
-		}
-		t.Errorf("GET /api/videos: expected thumbnail_url to contain data:image/, got %q", got)
+	if first.ThumbnailURL == nil {
+		t.Fatal("GET /api/videos: expected thumbnail_url, got nil")
+	}
+	expectedThumbnailURL := fmt.Sprintf("http://localhost:%s/assets/%s.png", cfg.port, created.ID)
+	if *first.ThumbnailURL != expectedThumbnailURL {
+		t.Errorf("GET /api/videos: expected thumbnail_url %q, got %q", expectedThumbnailURL, *first.ThumbnailURL)
+	}
+
+	thumbnailPath := filepath.Join(cfg.assetsRoot, created.ID.String()+".png")
+	storedThumbnail, err := os.ReadFile(thumbnailPath)
+	if err != nil {
+		t.Fatalf("couldn't read saved thumbnail: %v", err)
+	}
+	if !bytes.Equal(storedThumbnail, thumbnailData) {
+		t.Errorf("saved thumbnail: expected %q, got %q", thumbnailData, storedThumbnail)
+	}
+
+	resp, err := srv.Client().Get(*first.ThumbnailURL)
+	if err != nil {
+		t.Fatalf("GET thumbnail: request failed: %v", err)
+	}
+	defer resp.Body.Close()
+	expectStatus(t, resp, http.StatusOK, "GET thumbnail")
+	servedThumbnail, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("GET thumbnail: couldn't read response: %v", err)
+	}
+	if !bytes.Equal(servedThumbnail, thumbnailData) {
+		t.Errorf("served thumbnail: expected %q, got %q", thumbnailData, servedThumbnail)
 	}
 }
 

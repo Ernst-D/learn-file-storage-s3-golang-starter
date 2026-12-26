@@ -1,32 +1,34 @@
 package main
 
 import (
-	"encoding/base64"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/auth"
 	"github.com/google/uuid"
 )
 
-func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Request) {
-	videoIDString := r.PathValue("videoID")
+func (cfg *apiConfig) handlerUploadThumbnail(writer http.ResponseWriter, req *http.Request) {
+	videoIDString := req.PathValue("videoID")
 	videoID, err := uuid.Parse(videoIDString)
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, "Invalid ID", err)
+		respondWithError(writer, http.StatusBadRequest, "Invalid ID", err)
 		return
 	}
 
-	token, err := auth.GetBearerToken(r.Header)
+	token, err := auth.GetBearerToken(req.Header)
 	if err != nil {
-		respondWithError(w, http.StatusUnauthorized, "Couldn't find JWT", err)
+		respondWithError(writer, http.StatusUnauthorized, "Couldn't find JWT", err)
 		return
 	}
 
 	userID, err := auth.ValidateJWT(token, cfg.jwtSecret)
 	if err != nil {
-		respondWithError(w, http.StatusUnauthorized, "Couldn't validate JWT", err)
+		respondWithError(writer, http.StatusUnauthorized, "Couldn't validate JWT", err)
 		return
 	}
 
@@ -35,53 +37,74 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	// note: ~10mb cap
 	const maxMemory = 10 << 20
 
-	if err := r.ParseMultipartForm(maxMemory); err != nil {
-		respondWithError(w, http.StatusBadRequest, "Error while parsing multipart data", err)
+	if err := req.ParseMultipartForm(maxMemory); err != nil {
+		respondWithError(writer, http.StatusBadRequest, "Error while parsing multipart data", err)
 		return
 	}
 
-	file, headers, err := r.FormFile("thumbnail")
+	multipartFile, headers, err := req.FormFile("thumbnail")
 	if err != nil {
-		respondWithError(w, http.StatusBadRequest, "Error while parsing form file", err)
+		respondWithError(writer, http.StatusBadRequest, "Error while parsing form file", err)
 		return
 	}
-	defer file.Close()
+	defer multipartFile.Close()
 
-	mt := headers.Header.Get("Content-Type")
-	if mt == "" {
-		respondWithError(w, http.StatusBadGateway, "Error while parsing, missing Content-Type header", err)
+	mediaType := headers.Header.Get("Content-Type")
+	if mediaType == "" {
+		respondWithError(writer, http.StatusBadGateway, "Error while parsing, missing Content-Type header", err)
 		return
 	}
 
-	d, err := io.ReadAll(file)
-
-	b64 := base64.StdEncoding.EncodeToString(d)
-	dataUrl := fmt.Sprintf("data:%s;base64,%s", mt, b64)
-
+	parsedMediaType, _, err := mime.ParseMediaType(mediaType)
 	if err != nil {
-		respondWithError(w, http.StatusBadGateway, "Error while parsing, unable to read form file", err)
+		respondWithError(writer, http.StatusBadRequest, "Error while parsing Content-Type header", err)
 		return
 	}
+
+	extensions, err := mime.ExtensionsByType(parsedMediaType)
+	if err != nil || len(extensions) == 0 {
+		respondWithError(writer, http.StatusBadRequest, "Unsupported Content-Type header", err)
+		return
+	}
+	extension := extensions[0]
 
 	video, err := cfg.db.GetVideo(videoID)
 	if err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error while getting video", err)
+		respondWithError(writer, http.StatusInternalServerError, "Error while getting video", err)
 		return
 	}
 	if video.ID == uuid.Nil {
-		respondWithError(w, http.StatusNotFound, "Video not found", nil)
+		respondWithError(writer, http.StatusNotFound, "Video not found", nil)
 		return
 	}
 	if video.UserID != userID {
-		respondWithError(w, http.StatusUnauthorized, "User is not the video owner", nil)
+		respondWithError(writer, http.StatusUnauthorized, "User is not the video owner", nil)
 		return
 	}
 
-	video.ThumbnailURL = &dataUrl
+	filePath := filepath.Join(cfg.assetsRoot, videoID.String()+extension)
+	destination, err := os.Create(filePath)
+	if err != nil {
+		respondWithError(writer, http.StatusInternalServerError, "Error while creating thumbnail file", err)
+		return
+	}
+
+	if _, err := io.Copy(destination, multipartFile); err != nil {
+		destination.Close()
+		respondWithError(writer, http.StatusInternalServerError, "Error while saving thumbnail file", err)
+		return
+	}
+	if err := destination.Close(); err != nil {
+		respondWithError(writer, http.StatusInternalServerError, "Error while closing thumbnail file", err)
+		return
+	}
+
+	thumbnailURL := fmt.Sprintf("http://localhost:%s/assets/%s%s", cfg.port, videoID, extension)
+	video.ThumbnailURL = &thumbnailURL
 	if err := cfg.db.UpdateVideo(video); err != nil {
-		respondWithError(w, http.StatusInternalServerError, "Error while updating video", err)
+		respondWithError(writer, http.StatusInternalServerError, "Error while updating video", err)
 		return
 	}
 
-	respondWithJSON(w, http.StatusOK, video)
+	respondWithJSON(writer, http.StatusOK, video)
 }
