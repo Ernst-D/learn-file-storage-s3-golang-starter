@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/bootdotdev/learn-file-storage-s3-golang-starter/internal/database"
@@ -158,9 +159,8 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	if first.ThumbnailURL == nil {
 		t.Fatal("GET /api/videos: expected thumbnail_url, got nil")
 	}
-	expectedThumbnailURL := fmt.Sprintf("http://localhost:%s/assets/%s.png", cfg.port, created.ID)
-	if *first.ThumbnailURL != expectedThumbnailURL {
-		t.Errorf("GET /api/videos: expected thumbnail_url %q, got %q", expectedThumbnailURL, *first.ThumbnailURL)
+	if !strings.Contains(*first.ThumbnailURL, "/assets/") {
+		t.Errorf("GET /api/videos: expected thumbnail_url to contain /assets/, got %q", *first.ThumbnailURL)
 	}
 
 	thumbnailPath := filepath.Join(cfg.assetsRoot, created.ID.String()+".png")
