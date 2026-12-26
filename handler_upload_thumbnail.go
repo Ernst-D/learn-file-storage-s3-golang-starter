@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/base64"
 	"fmt"
 	"io"
 	"net/http"
@@ -53,6 +54,10 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 	}
 
 	d, err := io.ReadAll(file)
+
+	b64 := base64.StdEncoding.EncodeToString(d)
+	dataUrl := fmt.Sprintf("data:%s;base64,%s", mt, b64)
+
 	if err != nil {
 		respondWithError(w, http.StatusBadGateway, "Error while parsing, unable to read form file", err)
 		return
@@ -72,13 +77,7 @@ func (cfg *apiConfig) handlerUploadThumbnail(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	videoThumbnails[videoID] = thumbnail{
-		data:      d,
-		mediaType: mt,
-	}
-
-	thumbnailURL := fmt.Sprintf("http://localhost:%s/api/thumbnails/%s", cfg.port, videoID)
-	video.ThumbnailURL = &thumbnailURL
+	video.ThumbnailURL = &dataUrl
 	if err := cfg.db.UpdateVideo(video); err != nil {
 		respondWithError(w, http.StatusInternalServerError, "Error while updating video", err)
 		return
