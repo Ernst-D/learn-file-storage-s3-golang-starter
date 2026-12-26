@@ -83,18 +83,18 @@ func (cfg *apiConfig) handlerUploadThumbnail(writer http.ResponseWriter, req *ht
 	}
 
 	filePath := filepath.Join(cfg.assetsRoot, videoID.String()+extension)
-	destination, err := os.Create(filePath)
+	destinationFile, err := os.Create(filePath)
 	if err != nil {
 		respondWithError(writer, http.StatusInternalServerError, "Error while creating thumbnail file", err)
 		return
 	}
 
-	if _, err := io.Copy(destination, multipartFile); err != nil {
-		destination.Close()
+	if _, err := io.Copy(destinationFile, multipartFile); err != nil {
+		destinationFile.Close()
 		respondWithError(writer, http.StatusInternalServerError, "Error while saving thumbnail file", err)
 		return
 	}
-	if err := destination.Close(); err != nil {
+	if err := destinationFile.Close(); err != nil {
 		respondWithError(writer, http.StatusInternalServerError, "Error while closing thumbnail file", err)
 		return
 	}
