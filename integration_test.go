@@ -187,6 +187,58 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	}
 }
 
+// TestThumbnailCacheDisabled verifies that thumbnail assets are served with
+// caching disabled.
+func TestThumbnailCacheDisabled(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.NewClient(dbPath)
+	if err != nil {
+		t.Fatalf("couldn't create test database: %v", err)
+	}
+
+	cfg := apiConfig{
+		db:           db,
+		jwtSecret:    "integration-test-jwt-secret",
+		platform:     "dev",
+		filepathRoot: t.TempDir(),
+		assetsRoot:   t.TempDir(),
+	}
+
+	srv := httptest.NewServer(newRouter(&cfg))
+	t.Cleanup(srv.Close)
+
+	serverURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("couldn't parse test server URL: %v", err)
+	}
+	cfg.port = serverURL.Port()
+
+	const (
+		adminEmail    = "admin@tubely.com"
+		adminPassword = "password"
+	)
+	createUser(t, srv, adminEmail, adminPassword)
+	adminToken := loginUser(t, srv, adminEmail, adminPassword)
+	created := createVideo(t, srv, adminToken, "Admin Video", "uploaded by the administrator")
+	uploadThumbnail(t, srv, adminToken, created.ID, "image/png", []byte("\x89PNG fake image bytes"))
+
+	videos := listVideos(t, srv, adminToken)
+	if len(videos) == 0 {
+		t.Fatal("GET /api/videos: expected at least 1 video, got 0")
+	}
+	if videos[0].ThumbnailURL == nil {
+		t.Fatal("GET /api/videos: expected thumbnail_url, got nil")
+	}
+
+	resp := apiRequest(t, http.MethodGet, *videos[0].ThumbnailURL, adminToken, nil)
+	defer resp.Body.Close()
+	expectStatus(t, resp, http.StatusOK, "GET thumbnail")
+
+	if got := resp.Header.Get("Cache-Control"); got != "no-store" {
+		t.Errorf("GET thumbnail: expected Cache-Control %q, got %q", "no-store", got)
+	}
+}
+
 // TestThumbnailUploadRejectsPDF verifies that a PDF cannot be uploaded as a
 // thumbnail and that the rejected upload has no persistent side effects.
 func TestThumbnailUploadRejectsPDF(t *testing.T) {
