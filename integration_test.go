@@ -11,6 +11,7 @@ import (
 	"net/textproto"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -163,7 +164,11 @@ func TestAdminVideosThumbnail(t *testing.T) {
 		t.Errorf("GET /api/videos: expected thumbnail_url to contain /assets/, got %q", *first.ThumbnailURL)
 	}
 
-	thumbnailPath := filepath.Join(cfg.assetsRoot, created.ID.String()+".png")
+	thumbnailName := path.Base(*first.ThumbnailURL)
+	if !strings.HasSuffix(thumbnailName, ".png") {
+		t.Errorf("GET /api/videos: expected thumbnail file name to end in .png, got %q", thumbnailName)
+	}
+	thumbnailPath := filepath.Join(cfg.assetsRoot, thumbnailName)
 	storedThumbnail, err := os.ReadFile(thumbnailPath)
 	if err != nil {
 		t.Fatalf("couldn't read saved thumbnail: %v", err)

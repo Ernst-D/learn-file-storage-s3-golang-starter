@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/rand"
+	"encoding/base64"
 	"fmt"
 	"io"
 	"mime"
@@ -87,7 +89,14 @@ func (cfg *apiConfig) handlerUploadThumbnail(writer http.ResponseWriter, req *ht
 		return
 	}
 
-	filePath := filepath.Join(cfg.assetsRoot, videoID.String()+extension)
+	randomBytes := make([]byte, 32)
+	if _, err := rand.Read(randomBytes); err != nil {
+		respondWithError(writer, http.StatusInternalServerError, "Error while generating random file name", err)
+		return
+	}
+	fileName := base64.RawURLEncoding.EncodeToString(randomBytes) + extension
+
+	filePath := filepath.Join(cfg.assetsRoot, fileName)
 	destinationFile, err := os.Create(filePath)
 	if err != nil {
 		respondWithError(writer, http.StatusInternalServerError, "Error while creating thumbnail file", err)
@@ -104,7 +113,7 @@ func (cfg *apiConfig) handlerUploadThumbnail(writer http.ResponseWriter, req *ht
 		return
 	}
 
-	thumbnailURL := fmt.Sprintf("http://localhost:%s/assets/%s%s", cfg.port, videoID, extension)
+	thumbnailURL := fmt.Sprintf("http://localhost:%s/assets/%s", cfg.port, fileName)
 	video.ThumbnailURL = &thumbnailURL
 	if err := cfg.db.UpdateVideo(video); err != nil {
 		respondWithError(writer, http.StatusInternalServerError, "Error while updating video", err)
