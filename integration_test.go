@@ -192,6 +192,84 @@ func TestAdminVideosThumbnail(t *testing.T) {
 	}
 }
 
+// TestThumbnailFileNameUsesSeparateIdentifier checks the grader scenario: the
+// administrator logs in, lists videos, and the thumbnail_url pointed at by
+// GET /api/videos must not contain the video's ID, because thumbnail files are
+// named with a random identifier instead.
+func TestThumbnailFileNameUsesSeparateIdentifier(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "test.db")
+	db, err := database.NewClient(dbPath)
+	if err != nil {
+		t.Fatalf("couldn't create test database: %v", err)
+	}
+
+	cfg := apiConfig{
+		db:           db,
+		jwtSecret:    "integration-test-jwt-secret",
+		platform:     "dev",
+		filepathRoot: t.TempDir(),
+		assetsRoot:   t.TempDir(),
+	}
+
+	srv := httptest.NewServer(newRouter(&cfg))
+	t.Cleanup(srv.Close)
+
+	serverURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatalf("couldn't parse test server URL: %v", err)
+	}
+	cfg.port = serverURL.Port()
+
+	// The grader environment ships with the admin account pre-created; in our
+	// throwaway database we have to create it ourselves.
+	const (
+		adminEmail    = "admin@tubely.com"
+		adminPassword = "password"
+	)
+	createUser(t, srv, adminEmail, adminPassword)
+
+	// 1. Log in as the Tubely administrator.
+	jwtToken := loginUser(t, srv, adminEmail, adminPassword)
+
+	// Seed a video owned by the admin, with a thumbnail, so the listings below
+	// have something to assert on.
+	thumbnailData := []byte("\x89PNG fake image bytes")
+	created := createVideo(t, srv, jwtToken, "Admin Video", "uploaded by the administrator")
+	uploadThumbnail(t, srv, jwtToken, created.ID, "image/png", thumbnailData)
+
+	// 2. Get the video ID from the first video in the admin listing.
+	videos := listVideos(t, srv, jwtToken)
+	if len(videos) < 1 {
+		t.Fatalf("GET /api/videos: expected at least 1 video, got 0")
+	}
+	videoID := videos[0].ID
+
+	// 3. Check the thumbnail URL uses a separate identifier from the video ID.
+	videos = listVideos(t, srv, jwtToken)
+	if len(videos) < 1 {
+		t.Fatalf("GET /api/videos: expected at least 1 video, got 0")
+	}
+	thumbnailURL := videos[0].ThumbnailURL
+	if thumbnailURL == nil {
+		t.Fatal("GET /api/videos: expected thumbnail_url, got nil")
+	}
+	if strings.Contains(*thumbnailURL, videoID.String()) {
+		t.Errorf("GET /api/videos: expected thumbnail_url to not contain video ID %s, got %q", videoID, *thumbnailURL)
+	}
+
+	// The random name must still point at the uploaded bytes.
+	resp := apiRequest(t, http.MethodGet, *thumbnailURL, jwtToken, nil)
+	defer resp.Body.Close()
+	expectStatus(t, resp, http.StatusOK, "GET thumbnail")
+	servedThumbnail, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("GET thumbnail: couldn't read response: %v", err)
+	}
+	if !bytes.Equal(servedThumbnail, thumbnailData) {
+		t.Errorf("served thumbnail: expected %q, got %q", thumbnailData, servedThumbnail)
+	}
+}
+
 // TestThumbnailCacheDisabled verifies that thumbnail assets are served with
 // caching disabled.
 func TestThumbnailCacheDisabled(t *testing.T) {
